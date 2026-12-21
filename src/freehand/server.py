@@ -39,7 +39,7 @@ from freehand import (__version__, attachments, connections, export, mcp, modeli
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, osutil, providers
-from freehand.runtime.agent import plan_signs
+from freehand.runtime.agent import claude_signs, plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -530,6 +530,12 @@ class Hub:
         rows = [{"id": "chatgpt", "label": "ChatGPT", "present": signed_in, "source": "sign-in" if signed_in else "",
                  "detail": str(acct.get("email") or acct.get("plan") or "") if signed_in else "", "primary": True}]
         rows[0]["name"] = "ChatGPT"
+        claude = store.claude() or {}
+        claude_in = bool(claude.get("refresh_token"))
+        rows.append({"id": "claude", "label": "Claude", "name": "Claude", "present": claude_in,
+                     "source": "sign-in" if claude_in else "",
+                     "detail": auth.claude_email(claude) if claude_in else "", "provider": providers.ANTHROPIC,
+                     "primary": True})
         from freehand.runtime import copilot
         ready = copilot.ready()
         rows.append({"id": "copilot", "name": "GitHub Copilot", "label": "GitHub Copilot",
@@ -565,6 +571,8 @@ class Hub:
             return "copilot"
         if name == providers.RESPONSES and base == own:
             return "chatgpt" if plan_signs(s) else "openai"
+        if name == providers.ANTHROPIC and base == own:
+            return "claude" if claude_signs(s) else "anthropic"
         return session.service_of(name, base)
 
     def settings(self, cwd: Path | None) -> dict[str, Any]:
@@ -609,6 +617,9 @@ class Hub:
         if service == "chatgpt":
             session.set_default_provider(providers.RESPONSES, self.preset(service))
             return
+        if service == "claude":
+            session.set_default_provider(providers.ANTHROPIC)
+            return
         if service not in KEYS:
             raise ApiError(400, f"Unknown service {service!r}.")
         session.set_default_provider(KEYS[service][1], self.preset(service))
@@ -618,6 +629,8 @@ class Hub:
         """The settings that pick *service* out of the others on its provider. The sign-in and an OpenAI key share
         one provider, and auth says which of the two signs (without it the sign-in always would)."""
         if service == "chatgpt":
+            return {"auth": "auto"}
+        if service == "claude":
             return {"auth": "auto"}
         if service == "openai":
             return {"auth": "api_key"}
@@ -638,6 +651,8 @@ class Hub:
                 raise ApiError(400, str(exc)) from None
         elif service == "chatgpt":
             auth.logout(store)
+        elif service == "claude":
+            auth.claude_logout(store)
         else:
             raise ApiError(400, "There is no such credential.")
 
@@ -677,6 +692,52 @@ class Hub:
         threading.Thread(target=run, name="freehand-copilot-signin", daemon=True).start()
         ready.wait(1)
         return dict(state)
+
+    def sign_in_claude(self, code: str | None = None) -> dict[str, Any]:
+        """Start the Claude code-paste sign-in, or supply the code shown after approval."""
+        keys = ("url", "error", "done", "code", "service")
+        if code is not None:
+            with self._signin_lock:
+                state = self.signin
+                pending = state.get("_claude_code")
+                if state.get("service") != "claude" or pending is None or state.get("done") or state.get("error"):
+                    raise ApiError(400, "There is no Claude sign-in waiting for a code.")
+                state["code_input"] = code
+                pending.set()
+            return {k: state.get(k) for k in keys}
+        with self._signin_lock:
+            state = self.signin
+            if state.get("service") == "claude" and not (state.get("done") or state.get("error")):
+                return {k: state.get(k) for k in keys}
+            state = {"url": None, "error": None, "done": False, "service": "claude"}
+            self.signin = state
+        ready = threading.Event()
+
+        def notify(text: str) -> None:
+            url = next((line for line in text.splitlines()
+                        if line.startswith(("http://", "https://"))), None)
+            if url:
+                state["url"] = url
+                ready.set()
+
+        def read_code(_prompt: str) -> str:
+            pending.wait(600)
+            return str(state.get("code_input") or "")
+
+        state["_claude_code"] = pending = threading.Event()
+
+        def run() -> None:
+            try:
+                auth.login_claude(auth.Store(), open_browser=lambda url: None, notify=notify, read_code=read_code)
+                state["done"] = True
+            except Exception as exc:  # noqa: BLE001
+                state["error"] = str(exc) or exc.__class__.__name__
+            finally:
+                ready.set()
+
+        threading.Thread(target=run, name="freehand-claude-signin", daemon=True).start()
+        ready.wait(20)
+        return {k: state.get(k) for k in keys}
 
     def sign_in(self) -> dict[str, Any]:
         """Start the ChatGPT sign-in: the browser part happens at the address returned, and settings() says when
@@ -1263,6 +1324,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "login"]:
             if data.get("service") == "chatgpt":
                 return {"signin": hub.sign_in()}
+            if data.get("service") == "claude":
+                code = str(data.get("code") or "").strip()
+                return {"signin": hub.sign_in_claude(code or None)}
             if data.get("service") == "copilot":
                 return {"signin": hub.sign_in_copilot(data.get("allow_plaintext") is True)}
             hub.save_key(str(data.get("service")), str(data.get("key") or ""),

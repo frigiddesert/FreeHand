@@ -498,6 +498,33 @@ def test_a_first_start_can_pick_vertex_ai_and_only_its_project_is_asked_for(tmp_
     drv.quit()
 
 
+def test_tui_claude_login_prints_the_link_and_asks_for_the_code(tmp_path, isolated_home, monkeypatch):
+    copied = []
+
+    def fake_login(store, *, notify, read_code, open_browser=None, timeout=60):
+        notify("Continue with Claude in your browser. If it does not open, visit:\n"
+               "https://claude.example/authorize?state=x\nAfter approving, copy the code shown and paste it here.")
+        assert read_code("Paste the Claude authorization code: ") == "code-1#state"
+        data = store.load()
+        data["claude"] = {"access_token": "access-1", "refresh_token": "refresh-1",
+                          "expires_at": time.time() + 3600, "client_id": auth.CLAUDE_CLIENT_ID}
+        store.save(data)
+        return {"email": "claude@example.com"}, True
+
+    monkeypatch.setattr(auth, "login_claude", fake_login)
+    monkeypatch.setattr(ui.tui, "copy_to_clipboard", lambda text, output: copied.append(text))
+    drv = Session(session.create(tmp_path, interactive=True), tmp_path)
+    drv.asked("Set up Freehand")
+    drv.send("\x1b[B" * 5 + "\r")                                 # Continue with Claude
+    drv.asked("Claude authorization code")
+    drv.send("code-1#state\r")
+    drv.back()
+    said(drv, "Signed in with Claude as claude@example.com.")
+    assert copied == ["https://claude.example/authorize?state=x"]
+    assert session.load_settings()["provider"] == "anthropic"
+    drv.quit()
+
+
 def test_the_chatgpt_link_stands_alone_on_its_lines_and_ssh_says_how_to_come_back(tmp_path, monkeypatch):
     # Copied off the screen, a link with the thread's indent in every wrapped line does not open.
     url = "https://auth.example/authorize?" + "&".join(f"p{i}=value{i}" for i in range(30))

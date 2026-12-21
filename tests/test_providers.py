@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
-from fakes import expected_prompt, load_runtime, make_session, meta, transcript
+from fakes import FakeClaudeAuth, expected_prompt, load_runtime, make_session, meta, transcript
 from freehand import session
 from freehand.runtime import auth, providers
 
@@ -81,6 +81,31 @@ def test_anthropic_claude_signin_sends_bearer_oauth_beta_and_cli_prefix(tmp_path
     assert body["system"][0] == {"type": "text", "text": auth.CLAUDE_CODE_SYSTEM}
     assert body["system"][1]["text"] == expected_prompt(h, "an image block")
     assert meta(h)["auth"] == "claude"
+
+
+def test_anthropic_claude_signin_refreshes_after_401(tmp_path, monkeypatch):
+    oauth = FakeClaudeAuth()
+    monkeypatch.setenv("FREEHAND_CLAUDE_AUTHORIZE_URL", oauth.url + "/oauth/authorize")
+    monkeypatch.setenv("FREEHAND_CLAUDE_TOKEN_URL", oauth.url + "/oauth/token")
+    home = auth.home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text(json.dumps({"claude": {
+        "access_token": "claude-old", "refresh_token": "claude-refresh-old",
+        "expires_at": time.time() + 3600, "client_id": auth.CLAUDE_CLIENT_ID}}))
+    srv = FakeAnthropic([("error", 401, {"error": {"type": "authentication_error", "message": "expired"}}),
+                         [text("refreshed")]])
+    try:
+        h = make_session(tmp_path, srv.url, provider="anthropic", model="claude-opus-5-5", auth="claude",
+                         pricing_per_token=None)
+        assert load_runtime(h).Agent(h).run() == 0
+    finally:
+        srv.close()
+        oauth.close()
+    assert [hdr["authorization"] for hdr in srv.headers] == ["Bearer claude-old", "Bearer claude-access-1"]
+    assert oauth.requests[0]["grant_type"] == "refresh_token"
+    assert oauth.requests[0]["refresh_token"] == "claude-refresh-old"
+    assert auth.Store().claude()["refresh_token"] == "claude-refresh-1"
+    assert meta(h)["finish_summary"] == "refreshed"
 
 
 @pytest.mark.parametrize("message", [

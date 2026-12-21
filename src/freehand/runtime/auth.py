@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 import urllib.error
@@ -193,6 +194,39 @@ def claude_authorize_url() -> str:
 
 def claude_token_url() -> str:
     return os.environ.get("FREEHAND_CLAUDE_TOKEN_URL") or CLAUDE_TOKEN_URL
+
+
+def _open_browser(url: str, opener: Callable[[str], Any] | None = None) -> None:
+    """Open *url* when possible; the printed link is the fallback. A default-launcher failure (WSL's `gio`, a
+    headless machine without a browser) must not stop a sign-in whose URL was already shown, and its stderr noise
+    is kept off the terminal."""
+    if opener is not None:
+        with contextlib.suppress(Exception):
+            opener(url)
+        return
+    import webbrowser
+    saved = devnull = None
+    try:
+        fd = sys.stderr.fileno()
+        with contextlib.suppress(Exception):
+            sys.stderr.flush()
+        saved = os.dup(fd)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, fd)
+        with contextlib.suppress(Exception):
+            webbrowser.open(url)
+    except (AttributeError, OSError, ValueError):
+        with contextlib.suppress(Exception):
+            webbrowser.open(url)
+    finally:
+        if saved is not None:
+            with contextlib.suppress(OSError):
+                os.dup2(saved, fd)
+            with contextlib.suppress(OSError):
+                os.close(saved)
+        if devnull is not None:
+            with contextlib.suppress(OSError):
+                os.close(devnull)
 
 
 # ----------------------------------------------------------------------------------------------------------------- #
@@ -482,10 +516,7 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
             params["agent_name_hint"] = AGENT_NAME          # first registration only
         url = f"{auth_base()}/api/accounts/authorize?{urllib.parse.urlencode(params)}"
         notify(f"Continue with ChatGPT in your browser. If it does not open, visit:\n{url}")
-        if open_browser is None:
-            import webbrowser
-            open_browser = webbrowser.open
-        open_browser(url)
+        _open_browser(url, open_browser)
         if not cb.done.wait(timeout):
             raise AuthError("timed out waiting for the browser sign-in")
         result = cb.result
@@ -578,10 +609,7 @@ def login_claude(store: Store, *, open_browser: Callable[[str], Any] | None = No
     url = f"{claude_authorize_url()}?{urllib.parse.urlencode(params)}"
     notify("Continue with Claude in your browser. If it does not open, visit:\n" + url + "\n"
            "After approving, copy the code shown and paste it here.")
-    if open_browser is None:
-        import webbrowser
-        open_browser = webbrowser.open
-    open_browser(url)
+    _open_browser(url, open_browser)
     try:
         raw = str((read_code or input)("Paste the Claude authorization code: ")).strip()
     except (EOFError, KeyboardInterrupt):

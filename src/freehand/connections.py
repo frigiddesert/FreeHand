@@ -150,6 +150,8 @@ def overview() -> dict:
         {"id": "copilot", "name": "GitHub Copilot", "config": {"provider": providers.COPILOT, "auth": "auto"}},
         {"id": "chatgpt", "name": "ChatGPT sign-in", "config": {"provider": providers.RESPONSES,
          "auth": "chatgpt"}},
+        {"id": "claude", "name": "Claude sign-in", "config": {"provider": providers.ANTHROPIC,
+         "auth": "claude"}},
         {"id": "ollama", "name": "Ollama (local)", "config": {"provider": providers.CHAT,
          "api_base": "http://localhost:11434/v1", "auth": "none"}},
         {"id": "lmstudio", "name": "LM Studio (local)", "config": {"provider": providers.CHAT,

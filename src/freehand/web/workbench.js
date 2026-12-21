@@ -1325,7 +1325,8 @@
       const serviceOf = (p) => p.config.gateway ? null : data.presets.find((x) => x.name === p.name)
         || data.presets.find((x) => x.id !== "custom" && (x.config.api_base || "") === (p.config.api_base || "")
           && x.config.provider === p.config.provider
-          && (x.config.auth === "chatgpt") === (p.config.auth === "chatgpt"));
+          && (x.config.auth === "chatgpt") === (p.config.auth === "chatgpt")
+          && (x.config.auth === "claude") === (p.config.auth === "claude"));
       const mark = (p) => {
         const initial = ((p.name || "?").trim() || "?").slice(0, 1).toUpperCase(), service = serviceOf(p);
         if (p.config.gateway) return brandTile([], initial);
@@ -1336,7 +1337,7 @@
       const modelOf = (p) => p.config.model || p.default_model || "";
       const nameOf = (id) => id ? [modelLabel(id), modelSource(id)].filter(Boolean).join(" · ") : "";
       const signs = (p) => p.config.provider === "copilot" || p.config.auth === "chatgpt"
-        || (serviceOf(p)?.id === "chatgpt");
+        || p.config.auth === "claude" || (serviceOf(p)?.id === "chatgpt");
       const state = (p) => p.credential?.ready ? ["ok", tr("Ready", "可以使用")]
         : signs(p) || p.config.auth === "google" ? ["warn", tr("Needs you to sign in", "需要登录")]
           : ["warn", tr("Needs an API key", "需要 API 密钥")];
@@ -1443,6 +1444,15 @@
                 "需要安装可选的官方 SDK；使用你的 Copilot 订阅。"),
             button(tr("Sign in with GitHub", "使用 GitHub 登录"), () => signIn(() => request("connections")
               .then((d) => { data = d; if (active(body)) draw(); }), "copilot"), "ink"));
+          }
+          if (p.config.provider === "anthropic" && (p.config.auth === "claude"
+              || p.config.auth === "auto" && p.credential?.source === "sign-in")) {
+            return sub(tr("Claude", "Claude"), p.credential?.ready
+              ? tr("Signed in with your Claude plan.", "已用你的 Claude 订阅登录。")
+              : tr("Sign in with your Claude plan to use it.", "用你的 Claude 订阅登录后即可使用。"),
+            ...(p.credential?.ready ? [] : [button(tr("Sign in with Claude", "使用 Claude 登录"),
+              () => signIn(() => request("connections").then((d) => { data = d; if (active(body)) draw(); }),
+                "claude"), "ink")]));
           }
           if (signs(p)) {
             if (p.credential?.ready) return sub(tr("ChatGPT", "ChatGPT"), tr("Signed in with your ChatGPT plan.",
@@ -1725,12 +1735,14 @@
             tile.dataset.service = preset.id;
             const hint = preset.id === "copilot" ? tr("Your Copilot subscription, official SDK", "Copilot 订阅，官方 SDK")
               : preset.id === "chatgpt" ? tr("Your ChatGPT plan, no key", "用 ChatGPT 订阅，无需密钥")
+              : preset.id === "claude" ? tr("Your Claude plan, no key", "用 Claude 订阅，无需密钥")
               : ["ollama", "lmstudio"].includes(preset.id) ? tr("Runs on this computer", "在本机运行")
                 : preset.id === "custom" ? tr("Any compatible endpoint", "任意兼容接口")
                   : preset.config.auth === "google" ? tr("Google Cloud sign-in, no key", "Google Cloud 登录，无需密钥")
                     : tr("API key", "API 密钥");
             const words = el("span", "words");
-            words.append(el("b", "", preset.id === "chatgpt" ? "ChatGPT" : preset.name.replace(/ \(local\)$/, "")),
+            words.append(el("b", "", preset.id === "chatgpt" ? "ChatGPT"
+              : preset.id === "claude" ? "Claude" : preset.name.replace(/ \(local\)$/, "")),
               el("span", "", hint));
             tile.append(preset.id === "custom" ? brandTile([], preset.name.slice(0, 1))
               : serviceTile(preset.id, preset.name.slice(0, 1)), words);
@@ -1744,7 +1756,8 @@
         const back = button(tr("Other services", "选择其他服务"), () => { modelsView.adding = "pick"; draw(); },
           "quiet-btn back-link");
         back.prepend(icon("back"));
-        const name = preset.id === "chatgpt" ? "ChatGPT" : preset.id === "custom" ? "" : preset.name;
+        const name = preset.id === "chatgpt" ? "ChatGPT" : preset.id === "claude" ? "Claude"
+          : preset.id === "custom" ? "" : preset.name;
         nodes.push(back, heading(tr(`Connect ${name || "a compatible service"}`,
           `连接 ${name || "兼容服务"}`), ...(cancel ? [cancel] : [])));
         const rows = [];
@@ -1864,6 +1877,12 @@
           nodes.push(actions(tr("Opens ChatGPT in your browser to sign in.", "将在浏览器中打开 ChatGPT 登录。"),
             button(ready ? tr("Add", "添加") : tr("Sign in with ChatGPT", "使用 ChatGPT 登录"),
               () => ready ? create() : signIn(create), "ink")));
+        } else if (preset.id === "claude") {
+          const ready = data.items.some((p) => serviceOf(p)?.id === "claude" && p.credential?.ready);
+          nodes.push(actions(tr("Opens Claude in your browser, then asks for the code shown.",
+            "将在浏览器中打开 Claude 登录，然后询问显示的代码。"),
+            button(ready ? tr("Add", "添加") : tr("Sign in with Claude", "使用 Claude 登录"),
+              () => ready ? create() : signIn(create, "claude"), "ink")));
         } else nodes.push(actions("", button(tr("Add connection", "添加连接"), create, "ink")));
         return nodes;
       };
@@ -1897,9 +1916,25 @@
               window.open(signin.url, "_blank", "noopener");
               const link = el("a", "", tr("Open sign-in page", "打开登录页面"));
               link.href = signin.url; link.target = "_blank"; link.rel = "noopener noreferrer";
-              notice.replaceChildren(text(signin.code
-                ? tr(`Enter code ${signin.code} on GitHub.`, `在 GitHub 上输入设备码 ${signin.code}。`)
-                : tr("Finish signing in in your browser.", "请在浏览器中完成登录。")), link);
+              if (service === "claude") {
+                const code = textBox("", "text", tr("Paste the code shown after approving", "批准后粘贴显示的代码"));
+                code.setAttribute("aria-label", tr("Claude authorization code", "Claude 授权码"));
+                const submit = button(tr("Continue", "继续"), async () => {
+                  if (!code.value.trim()) { code.focus(); return; }
+                  const result = await api("/api/login", { service: "claude", code: code.value.trim() });
+                  if (result?.signin) signin = result.signin;
+                }, "ink");
+                code.addEventListener("keydown", (event) => { if (event.key === "Enter") submit.click(); });
+                const row = el("div", "signin-code");
+                row.append(code, submit);
+                notice.replaceChildren(text(tr("Finish signing in, then paste the code shown.",
+                  "请先完成浏览器登录，然后粘贴显示的代码。")), link, row);
+                setTimeout(() => code.isConnected && code.focus());
+              } else {
+                notice.replaceChildren(text(signin.code
+                  ? tr(`Enter code ${signin.code} on GitHub.`, `在 GitHub 上输入设备码 ${signin.code}。`)
+                  : tr("Finish signing in in your browser.", "请在浏览器中完成登录。")), link);
+              }
             }
             if (signin?.done) { await then(); return; }
             await new Promise((r) => setTimeout(r, 1500));
@@ -1970,7 +2005,8 @@
       };
       // what a row says under its name: the model, then whether it can be used yet
       const status = (p) => {
-        const source = p.credential?.source, signs = p.config.auth === "chatgpt" || p.config.provider === "copilot";
+        const source = p.credential?.source, signs = ["chatgpt", "claude"].includes(p.config.auth)
+          || p.config.provider === "copilot";
         const said = { environment: tr("Key from environment", "密钥来自环境变量"), saved: tr("Key saved", "密钥已保存"),
           "sign-in": tr("Signed in", "已登录"), none: tr("No key needed", "无需密钥") }[source];
         return [p.config.model || p.default_model || tr("Service default", "服务默认"),
@@ -2100,10 +2136,10 @@
         anthropic: "Anthropic Messages", copilot: "GitHub Copilot (official SDK)" };
       const provider = select(data.providers.map((p) => [p, protocols[p] || p]), values.provider || "openai-responses");
       provider.setAttribute("aria-label", "Protocol");
-      const authentication = select([["auto", tr("Automatic", "自动")], ["api_key", tr("API key", "API 密钥")],
-        ["chatgpt", tr("ChatGPT sign-in", "ChatGPT 登录")], ["google", tr("Google Cloud sign-in", "Google Cloud 登录")],
-        ["none", tr("No authentication", "无需认证")]],
-      values.auth || "auto");
+        const authentication = select([["auto", tr("Automatic", "自动")], ["api_key", tr("API key", "API 密钥")],
+          ["chatgpt", tr("ChatGPT sign-in", "ChatGPT 登录")], ["claude", tr("Claude sign-in", "Claude 登录")],
+          ["google", tr("Google Cloud sign-in", "Google Cloud 登录")], ["none", tr("No authentication", "无需认证")]],
+        values.auth || "auto");
       authentication.setAttribute("aria-label", "Authentication");
       const fields = {};
       const numbers = new Set(["bash_timeout_s", "retry_budget_s", "request_max_retries", "stream_max_retries",
@@ -2128,10 +2164,10 @@
         fields[name] = f.input;
         return f.wrap;
       };
-      const signInHint = text(tr("Use Continue with ChatGPT in Accounts and keys below to sign in. "
+      const signInHint = text(tr("Use Continue with ChatGPT or Claude in Accounts and keys below to sign in. "
         + "Signing in and choosing a default connection are separate steps.",
-      "请使用下方“账号和密钥”中的“使用 ChatGPT 继续”完成登录；登录与选择默认连接是两个独立操作。"));
-      const showSignIn = () => { signInHint.hidden = authentication.value !== "chatgpt"; };
+      "请使用下方“账号和密钥”中的 ChatGPT 或 Claude 登录；登录与选择默认连接是两个独立操作。"));
+      const showSignIn = () => { signInHint.hidden = !["chatgpt", "claude"].includes(authentication.value); };
       authentication.addEventListener("change", showSignIn);
       showSignIn();
       const model = entry("model", profile ? tr("Model", "模型") : tr("Default model", "默认模型"),
@@ -2443,6 +2479,10 @@
           throw new Error(tr("ChatGPT sign-in is only for the official OpenAI Responses endpoint.",
             "ChatGPT 登录仅用于 OpenAI 官方 Responses 接口。"));
         }
+        if (authentication.value === "claude" && (next.provider !== "anthropic" || next.gateway)) {
+          throw new Error(tr("Claude sign-in is only for the Anthropic Messages provider.",
+            "Claude 登录仅用于 Anthropic Messages 接口。"));
+        }
         // Lock the submitted draft so a late refresh cannot discard edits made during the save.
         // the whole page, Models' way back included, not only the form
         let lock = body.closest(".connections-panel") || body;
@@ -2491,7 +2531,7 @@
       // A key means nothing to a ChatGPT sign-in or to a local server without authentication.
       const showKey = () => {
         keyCard.hidden = provider.value === "copilot" || (Boolean(profile)
-          && ["chatgpt", "none"].includes(authentication.value));
+          && ["chatgpt", "claude", "none"].includes(authentication.value));
       };
       authentication.addEventListener("change", showKey);
       showKey();

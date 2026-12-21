@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import stat
+import sys
 import urllib.parse
 import urllib.request
 
@@ -228,6 +229,32 @@ def test_claude_sign_in_rejects_a_mismatched_state(fake_claude_auth, isolated_ho
     assert not fake_claude_auth.requests and not auth.Store().has_claude_login()
 
 
+def test_claude_sign_in_survives_browser_launch_failure(fake_claude_auth, isolated_home, monkeypatch, capfd):
+    import webbrowser
+    notes: list[str] = []
+
+    def broken(url):
+        sys.stderr.write("gio: Operation not supported\n")
+        sys.stderr.flush()
+        raise webbrowser.Error("no browser")
+
+    monkeypatch.setattr(webbrowser, "open", broken)
+    acct, _ = auth.login_claude(auth.Store(), notify=notes.append, read_code=lambda _prompt: (
+        "code-1#" + urllib.parse.parse_qs(urllib.parse.urlsplit(
+            next(line for line in notes[0].splitlines()
+                 if line.startswith(("http://", "https://")))).query)["state"][0]))
+    assert acct["access_token"] == "claude-access-1"
+    assert "gio" not in capfd.readouterr().err
+
+
+def test_claude_code_exchange_error_names_the_code_not_the_tokens(fake_claude_auth, isolated_home):
+    fake_claude_auth.error = "invalid_grant"
+    with pytest.raises(auth.AuthError, match="invalid_grant") as error:
+        auth.login_claude(auth.Store(), open_browser=claude_browser(fake_claude_auth),
+                          read_code=lambda _prompt: fake_claude_auth.pasted, notify=lambda _text: None)
+    assert "code-1" not in str(error.value) and not auth.Store().has_claude_login()
+
+
 def test_claude_refresh_rotates_tokens(fake_claude_auth, isolated_home):
     store = auth.Store()
     auth.login_claude(store, open_browser=claude_browser(fake_claude_auth),
@@ -279,12 +306,18 @@ def test_cli_claude_login_status_logout(fake_claude_auth, isolated_home, monkeyp
     out = capsys.readouterr().out
     assert "Signed in with Claude as claude@example.com" in out
     assert "New sessions use Anthropic" in out
+    assert "claude-access-1" not in out and "claude-refresh-1" not in out
     assert session.load_settings()["provider"] == "anthropic"
     assert session.load_settings().get("auth", "auto") == "auto"
     assert cli.main(["status"]) == 0
-    assert "Signed in with Claude as claude@example.com" in capsys.readouterr().out
+    status_out = capsys.readouterr().out
+    assert "Signed in with Claude as claude@example.com" in status_out
+    assert "claude-access-1" not in status_out and "claude-refresh-1" not in status_out
     assert cli.main(["logout", "claude"]) == 0
     assert not auth.Store().has_claude_login()
+    for f in isolated_home.rglob("*"):
+        if f.is_file() and f.name != "auth.json":
+            assert "claude-access-1" not in f.read_text(errors="replace"), f
 
 
 def test_missing_claude_signin_points_at_both_anthropic_logins(isolated_home):

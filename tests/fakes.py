@@ -186,6 +186,7 @@ class FakeClaudeAuth:
         self.requests: list[dict] = []
         self.headers: list[dict] = []
         self.refresh_error = None             # e.g. "invalid_grant" to make refreshes fail terminally
+        self.error = None                     # e.g. "invalid_grant" to make a code exchange fail
         self.issued = 0
         srv = self
 
@@ -197,6 +198,9 @@ class FakeClaudeAuth:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 srv.requests.append(body)
                 srv.headers.append({k.lower(): v for k, v in self.headers.items()})
+                if srv.error:
+                    send_json(self, 400, {"error": srv.error})
+                    return
                 if body.get("grant_type") == "refresh_token" and srv.refresh_error:
                     send_json(self, 400, {"error": srv.refresh_error})
                     return

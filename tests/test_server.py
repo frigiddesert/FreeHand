@@ -14,9 +14,10 @@ import urllib.request
 import pytest
 
 from fake_providers import FakeChat
-from fakes import FakeResponses, call, say
+from fakes import FakeClaudeAuth, FakeResponses, call, say
 from repl_driver import wait_until
 from freehand import control, server, session
+from freehand.runtime import auth
 
 
 def node(script):
@@ -544,7 +545,8 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
 def test_settings_are_changed_from_the_page_and_a_saved_key_is_never_sent_back(client):
     status, shown = client.request("/api/settings")
     assert status == 200
-    assert [c["id"] for c in shown["credentials"] if c.get("primary")] == ["chatgpt", "copilot", "openai", "anthropic"]
+    assert [c["id"] for c in shown["credentials"] if c.get("primary")] == [
+        "chatgpt", "claude", "copilot", "openai", "anthropic"]
     assert {"deepseek", "openrouter", "gemini"}.issubset({c["id"] for c in shown["credentials"]})
     assert not any(c["present"] for c in shown["credentials"]) and client.request("/api/state")[1]["ready"] is False
 
@@ -569,6 +571,34 @@ def test_settings_are_changed_from_the_page_and_a_saved_key_is_never_sent_back(c
     status, shown = client.request("/api/logout", {"service": "openai"})
     assert not next(c for c in shown["credentials"] if c["id"] == "openai")["present"]
     assert client.request("/api/logout", {"service": "elsewhere"})[0] == 400
+
+
+def test_claude_sign_in_from_the_page_takes_a_code_and_can_sign_out(client, monkeypatch):
+    oauth = FakeClaudeAuth()
+    monkeypatch.setenv("FREEHAND_CLAUDE_AUTHORIZE_URL", oauth.url + "/oauth/authorize")
+    monkeypatch.setenv("FREEHAND_CLAUDE_TOKEN_URL", oauth.url + "/oauth/token")
+    try:
+        status, result = client.request("/api/login", {"service": "claude"})
+        signin = result["signin"]
+        assert status == 200 and signin["service"] == "claude" and signin["url"].startswith(oauth.url)
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(signin["url"]).query)["state"][0]
+        status, result = client.request("/api/login", {"service": "claude", "code": f"code-1#{state}"})
+        assert status == 200 and result["signin"]["service"] == "claude"
+        wait_until(lambda: client.hub.signin.get("done") or client.hub.signin.get("error"), what="Claude sign-in")
+        assert client.hub.signin.get("done"), client.hub.signin
+        shown = client.request("/api/settings")[1]
+        row = next(c for c in shown["credentials"] if c["id"] == "claude")
+        assert row["present"] and row["detail"] == "claude@example.com"
+        assert client.request("/api/provider", {"service": "claude"})[1]["current"] == "claude"
+        signed_out = client.request("/api/logout", {"service": "claude"})[1]
+        assert not next(c for c in signed_out["credentials"] if c["id"] == "claude")["present"]
+        assert not auth.Store().has_claude_login()
+    finally:
+        oauth.close()
+
+
+def test_claude_code_without_a_pending_sign_in_is_rejected(client):
+    assert client.request("/api/login", {"service": "claude", "code": "code-1#state"})[0] == 400
 
 
 def test_the_page_is_told_which_service_new_sessions_use_and_making_one_default_moves_it(client, monkeypatch):

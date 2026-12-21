@@ -2734,7 +2734,8 @@ class Interactive:
                 ("Paste an OpenAI API key", "kept in auth.json, never shown"),
                 ("Paste an Anthropic API key", "for Claude models; kept the same way"),
                 ("Another service: OpenRouter, DeepSeek, Gemini…", "paste its API key; or a gateway or local server"),
-                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK")]
+                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK"),
+                ("Continue with Claude", "your Claude plan; opens the browser and asks for a code")]
         pick = self.select("Set up Freehand" if missing else "Sign in", rows, filterable=False,
                            subtitle=("Nothing to sign requests with yet. " if missing else "")
                            + "Pick how the model is reached; /login brings this list back.")
@@ -2772,10 +2773,47 @@ class Interactive:
             self.login_chatgpt()
         elif pick in (1, 2):
             self.login_key(("openai", "anthropic")[pick - 1])
+        elif pick == 5:
+            self.login_claude()
         ready = self.adopt_credentials() if pick is not None else not missing
         if missing and not ready:
             self.say("Nothing to sign requests with yet: /login brings the choices back.", "warn")
         return ready
+
+    def login_claude(self) -> None:
+        store = auth.Store()
+
+        def notify(text: str) -> None:
+            url = next((line for line in text.splitlines()
+                        if line.startswith(("http://", "https://"))), "")
+            for line in text.splitlines():
+                if line and line == url:
+                    self.c.print(Text(line, style="accent"), overflow="fold", crop=False)
+                    if self.prompt is not None:
+                        tui.copy_to_clipboard(line, self.prompt.app.output)
+                        self.say("The link is on the clipboard too.", "dim")
+                elif line:
+                    self.say(line)
+
+        def read_code(_prompt: str) -> str:
+            return self.ask("Claude authorization code",
+                            "Paste the code shown in your browser after approving the sign-in.") or ""
+
+        try:
+            acct, first = auth.login_claude(store, notify=notify, read_code=read_code)
+        except auth.AuthError as exc:
+            self.say(f"Sign-in failed: {exc}", "err")
+            return
+        email = auth.claude_email(acct)
+        self.say(f"Signed in with Claude{(' as ' + email) if email else ''}.", "ok")
+        if first:
+            self.say("Requests use your Claude plan and count toward its usage limits.", "dim")
+        settings = session.load_settings()
+        current = settings.get("provider") or providers.RESPONSES
+        others = store.has_login() or any(providers.api_key(v[2]) for v in cli.KEY_SERVICES.values())
+        if current != providers.ANTHROPIC and not others:
+            session.set_default_provider(providers.ANTHROPIC)
+            self.say("New sessions use Anthropic.", "dim")
 
     def login_chatgpt(self) -> None:
         store = auth.Store()

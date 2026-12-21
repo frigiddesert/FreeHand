@@ -702,6 +702,23 @@ class SessionBusy(RuntimeError):
 
 
 # ----------------------------------------------------------------------------------------------------------------- #
+def claude_signs(cfg: dict[str, Any]) -> bool:
+    """Whether the Claude subscription sign-in signs this config's calls. Only Anthropic's own address gets it by
+    default, and not when the config names a key of its own; auth "claude" asks for it outright."""
+    if str(cfg.get("provider") or _providers.RESPONSES) != _providers.ANTHROPIC:
+        return False
+    mode = str(cfg.get("auth") or "auto")
+    if mode != "auto":
+        return mode == "claude"
+    default = _providers.get(_providers.ANTHROPIC)
+    if str(cfg.get("api_base") or default.api_base).rstrip("/") != default.api_base.rstrip("/"):
+        return False
+    env = cfg.get("api_key_env")
+    if env and env != default.api_key_env and _providers.api_key(str(env)):
+        return False
+    return _auth.Store().has_claude_login()
+
+
 def plan_signs(cfg: dict[str, Any]) -> bool:
     """Whether the ChatGPT sign-in signs this config's calls. Only OpenAI's own address gets it, and not when the
     config names a key of its own (`--api-key-env`): a gateway or a local server set as api_base must never be sent
@@ -1173,6 +1190,8 @@ class Agent:
             return _auth.google_token(force_refresh), "google"
         if plan_signs(self.cfg):
             return _auth.Store().access_token(force_refresh), "chatgpt"
+        if claude_signs(self.cfg):
+            return _auth.Store().claude_access_token(force_refresh), "claude"
         if mode in ("auto", "api_key"):
             key = _providers.request_key(_providers.key_env(self.cfg, self.provider))
             if key:
@@ -1296,6 +1315,9 @@ class Agent:
             return f"No answer from {host}{retried}: {detail}"
         if status == 401 and self.provider.name == _providers.COPILOT:
             return "GitHub Copilot sign-in was not accepted. Run `freehand login copilot` to sign in again."
+        if status == 401 and self.meta.get("auth") == "claude":
+            return f"{host} did not accept the Claude sign-in (HTTP 401): {detail} Run `freehand login claude` to " \
+                   "sign in again."
         if status == 401:
             if not chatgpt and not env:
                 # nothing was sent to refuse: the provider's own key stays with the provider's own address
@@ -1355,7 +1377,7 @@ class Agent:
             except _providers.HTTPStatusError as exc:
                 self._check_cancel()
                 last = ModelError(exc.status, exc.body)
-                if exc.status == 401 and kind in ("chatgpt", "google") and not refreshed:
+                if exc.status == 401 and kind in ("chatgpt", "google", "claude") and not refreshed:
                     refreshed = force_refresh = True
                     continue
                 if last.code in NON_RETRYABLE_CODES:

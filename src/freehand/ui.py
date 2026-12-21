@@ -43,7 +43,7 @@ from rich.text import Text
 from freehand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, questions,
                       session, style, tui, usercommands)
 from freehand.runtime import auth, osutil, providers
-from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
+from freehand.runtime.agent import Agent, Cancelled, SessionBusy, claude_signs, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
 
@@ -271,6 +271,8 @@ def plan_text(agent: Agent) -> str:
     # The provider's own key is not sent to another address, so "set OPENAI_API_KEY" would not help there.
     unnamed = f"no API key{via}: {NAME_A_KEY}" if via and not env else ""
     if provider == "anthropic":
+        if agent.meta.get("auth") == "claude" or (not agent.meta.get("auth") and claude_signs(agent.cfg)):
+            return "Using Claude plan"
         key = key_text(env)
         return (f"Anthropic API{via} · {key}" if key else f"Anthropic API · {unnamed}" if unnamed
                 else "Anthropic API · no key: freehand login anthropic")
@@ -1694,8 +1696,12 @@ class Interactive:
     def refresh_models_later(self) -> None:
         def work() -> None:
             try:
-                if session.models_stale() and auth.Store().has_login():
-                    session.refresh_models(auth.Store().access_token(), self.agent.cfg["api_base"])
+                if session.models_stale():
+                    if auth.Store().has_login():
+                        session.refresh_models(auth.Store().access_token(), self.agent.cfg["api_base"])
+                    elif claude_signs(self.agent.cfg):
+                        session.refresh_models(auth.Store().claude_access_token(), self.agent.cfg["api_base"],
+                                               providers.ANTHROPIC, oauth=True)
                     window = session.context_window(str(self.agent.cfg["model"]))
                     if window and window != self.agent.cfg.get("context_window"):
                         self.set_session_config("context_window", window)
@@ -2437,16 +2443,21 @@ class Interactive:
         acct = store.active()
         found = []
         chatgpt = self.agent.meta.get("auth") == "chatgpt" or plan_signs(self.agent.cfg)
+        claude = self.agent.meta.get("auth") == "claude" or claude_signs(self.agent.cfg)
         env = str(self.agent.cfg.get("api_key_env") or "")
         if acct and acct.get("refresh_token"):
             found.append(f"ChatGPT sign-in ({acct.get('email') or acct.get('subject')})"
                          + ("" if acct.get("plan_usage") else ", plan usage not enabled") + (" (in use)" * chatgpt))
+        claude_acct = store.claude()
+        if claude_acct and claude_acct.get("refresh_token"):
+            found.append(f"Claude sign-in ({auth.claude_email(claude_acct) or 'Claude plan'})"
+                         + (" (in use)" * claude))
         from freehand.runtime import copilot
         if copilot.ready():
             found.append("GitHub Copilot (official runtime)")
         saved = store.api_keys()
         for name in sorted({v[2] for v in cli.KEY_SERVICES.values()} | set(saved)):
-            used = " (in use)" if name == env and not chatgpt else ""
+            used = " (in use)" if name == env and not chatgpt and not claude else ""
             if os.environ.get(name):
                 found.append(f"{name} in the environment{used}")
             elif name in saved:
@@ -2899,6 +2910,9 @@ class Interactive:
         found: list[tuple[str, str, str]] = []            # (what to remove, label, detail)
         if acct and acct.get("refresh_token"):
             found.append(("chatgpt", "ChatGPT sign-in", str(acct.get("email") or "")))
+        claude = store.claude()
+        if claude and claude.get("refresh_token"):
+            found.append(("claude", "Claude sign-in", auth.claude_email(claude) or "Claude plan"))
         for name in sorted(store.api_keys()):
             service = next((v[0] for v in cli.KEY_SERVICES.values() if v[2] == name), None)
             found.append((name, f"{service} API key" if service else f"API key {name}", f"saved as {name}"))
@@ -2921,6 +2935,9 @@ class Interactive:
                 self.say("Signed out of ChatGPT." if done and revoked else
                          "Signed out of ChatGPT here; revocation was not confirmed." if done else
                          "Still revoking the ChatGPT sign-in in the background.")
+            elif what == "claude":
+                auth.claude_logout(store)
+                self.say("Signed out of Claude.")
             else:
                 store.set_api_key(what, None)
                 self.say(f"Removed the saved {label}." + (f" {what} is still set in the environment and stays in use."
@@ -3289,6 +3306,9 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
         return [m["slug"] for m in models if m.get("visibility", "list") == "list" and m.get("slug")]
     key = None if cfg.get("auth") == "none" else providers.request_key(str(cfg.get("api_key_env") or ""))
     if provider == "anthropic":
+        if claude_signs(cfg):
+            token = auth.Store().claude_access_token()
+            return [m["slug"] for m in session.refresh_models(token, cfg["api_base"], provider, timeout=5, oauth=True)]
         if not key:
             raise connections.DiscoveryGuidance("No Anthropic API key: `freehand login anthropic` saves one "
                                                 f"(or set ${cfg.get('api_key_env')}).")

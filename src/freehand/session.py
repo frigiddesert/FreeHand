@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from freehand import modelmetadata, safepath
 from freehand.runtime import auth, imagefiles, osutil, providers
-from freehand.runtime.agent import DEFAULT_CONFIG, base_model
+from freehand.runtime.agent import DEFAULT_CONFIG, base_model, claude_signs
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DEFAULT_MODEL = "gpt-6.1-sol"
@@ -478,11 +478,13 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
         return None
     if name == providers.RESPONSES and mode in ("auto", "chatgpt") and auth.Store().has_login():
         return None                         # (only OpenAI's own address gets the sign-in: agent.plan_signs)
+    if name == providers.ANTHROPIC and claude_signs(cfg):
+        return None                         # (only Anthropic's own address gets the sign-in unless auth says so)
     if mode in ("auto", "api_key") and providers.api_key(env):
         return None
     if name == providers.ANTHROPIC:
-        return (f"No Anthropic API key. Save one with `freehand login anthropic`, or set {env}.\n"
-                "(Claude subscriptions cannot be used; Claude models need an API key.)")
+        return (f"No Anthropic API key. Run `freehand login claude` to use your Claude plan, or `freehand login "
+                f"anthropic` to save an API key (or set {env}).")
     if mode == "chatgpt":
         return "Not signed in with ChatGPT. Run `freehand login`."
     return ("Not signed in. One of these sets Freehand up:\n"
@@ -500,10 +502,13 @@ def models_cache() -> dict[str, Any]:
 
 
 def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
-                   timeout: float = 60) -> list[dict[str, Any]]:
+                   timeout: float = 60, oauth: bool = False) -> list[dict[str, Any]]:
     """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
     if provider == providers.ANTHROPIC:
-        with providers.anthropic_client(token, api_base, max_retries=0, timeout=timeout) as client:
+        kwargs: dict[str, Any] = {"max_retries": 0, "timeout": timeout}
+        if oauth:
+            kwargs["oauth"] = True
+        with providers.anthropic_client(token, api_base, **kwargs) as client:
             # One page is enough for discovery; iterating the SDK pager can issue unbounded requests.
             models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,
                        "visibility": "list"} for m in client.models.list(limit=1000).data]

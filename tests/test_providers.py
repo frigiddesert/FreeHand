@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import expected_prompt, load_runtime, make_session, meta, transcript
 from freehand import session
-from freehand.runtime import providers
+from freehand.runtime import auth, providers
 
 
 def anthropic_session(tmp_path, url, monkeypatch, **cfg):
@@ -57,6 +58,29 @@ def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim
     assert m["input_tokens"] == 2 * 1000 and m["cached_tokens"] == 2 * 850 and m["cache_write_tokens"] == 2 * 50
     expected = 2 * (100 * 4 + 850 * 0.20 + 50 * 5 + 40 * 20) / 1e6
     assert m["cost_usd"] == pytest.approx(expected, rel=1e-6)
+
+
+def test_anthropic_claude_signin_sends_bearer_oauth_beta_and_cli_prefix(tmp_path):
+    home = auth.home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text(json.dumps({"claude": {
+        "access_token": "claude-token", "refresh_token": "claude-refresh",
+        "expires_at": time.time() + 3600, "client_id": auth.CLAUDE_CLIENT_ID}}))
+    srv = FakeAnthropic([[text("done")]])
+    try:
+        h = make_session(tmp_path, srv.url, provider="anthropic", model="claude-opus-5-5", auth="claude",
+                         pricing_per_token=None)
+        assert load_runtime(h).Agent(h).run() == 0
+    finally:
+        srv.close()
+    hdr = srv.headers[0]
+    assert hdr["authorization"] == "Bearer claude-token" and "x-api-key" not in hdr
+    beta = hdr["anthropic-beta"].split(",")
+    assert "oauth-2025-04-20" in beta and "claude-code-20250219" in beta
+    body = srv.requests[0]
+    assert body["system"][0] == {"type": "text", "text": auth.CLAUDE_CODE_SYSTEM}
+    assert body["system"][1]["text"] == expected_prompt(h, "an image block")
+    assert meta(h)["auth"] == "claude"
 
 
 @pytest.mark.parametrize("message", [

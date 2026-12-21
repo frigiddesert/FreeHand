@@ -1223,14 +1223,14 @@ VERTEX = re.compile(r"(?P<root>https?://[^/]+/v1)/projects/(?P<project>[^/]+)/lo
 
 
 def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300,
-                     google: bool = False) -> Any:
+                     google: bool = False, oauth: bool = False) -> Any:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
-    the model in the path and the API version in the body."""
+    the model in the path and the API version in the body. *oauth*: *api_key* is a Claude subscription Bearer token."""
     import anthropic
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
     vertex = VERTEX.fullmatch(base_url) if google else None
@@ -1245,6 +1245,8 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
     if vertex:
         return anthropic.AnthropicVertex(access_token=api_key, project_id=vertex["project"],
                                          region=vertex["location"], **{**kwargs, "base_url": vertex["root"]})
+    if oauth:
+        return anthropic.Anthropic(auth_token=api_key, default_headers={"anthropic-beta": _auth.CLAUDE_BETA}, **kwargs)
     return anthropic.Anthropic(api_key=api_key, **kwargs)
 
 
@@ -1486,7 +1488,7 @@ class Anthropic:
 
         return [{**m, "content": content(m["content"])} if isinstance(m.get("content"), list) else m for m in items]
 
-    def params(self, agent: Any) -> dict[str, Any]:
+    def params(self, agent: Any, *, oauth: bool = False) -> dict[str, Any]:
         cfg = agent.cfg
         model = cfg["model"]
         old = claude_name(model).startswith(NO_ADAPTIVE_THINKING)
@@ -1500,9 +1502,13 @@ class Anthropic:
         messages = [dict(m, role="user") if m.get("role") == "system" and not (
             system and (i + 1 == len(messages) or messages[i + 1].get("role") == "assistant")) else m
             for i, m in enumerate(messages)]
+        system_prompt: Any = agent.prompt
+        if oauth:
+            system_prompt = [{"type": "text", "text": _auth.CLAUDE_CODE_SYSTEM},
+                             {"type": "text", "text": agent.prompt}]
         params: dict[str, Any] = {
-            "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
-            "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
+            "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": system_prompt,
+            "messages": messages, "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
         }
         effort = str(cfg.get("reasoning_effort") or "medium")
         if not old and effort in ("none", "off"):    # Claude has no "none" effort: thinking is turned off instead
@@ -1527,9 +1533,13 @@ class Anthropic:
             env = key_env(agent.cfg, self)
             need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
-        client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
-                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
-        params = self.params(agent)
+        oauth = kind == "claude"
+        client_kwargs: dict[str, Any] = {"timeout": response_timeout(agent),
+                                         "google": agent.cfg.get("auth") == "google"}
+        if oauth:
+            client_kwargs["oauth"] = True
+        client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base), **client_kwargs)
+        params = self.params(agent, oauth=oauth)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
@@ -1609,7 +1619,11 @@ class Anthropic:
         # The zero-output Messages API is non-streaming. Never fall back to generating a reply.
         url = str(agent.cfg.get("api_base") or self.api_base)
         google = agent.cfg.get("auth") == "google"
-        with anthropic_client(token, url, timeout=min(response_timeout(agent), 30), google=google) as client:
+        oauth = agent.meta.get("auth") == "claude"
+        kwargs: dict[str, Any] = {"timeout": min(response_timeout(agent), 30), "google": google}
+        if oauth:
+            kwargs["oauth"] = True
+        with anthropic_client(token, url, **kwargs) as client:
             _hook_httpx_sockets(client, tracker)
             msg = client.beta.messages.create(**{**wire, "max_tokens": 0})
             return self.usage(msg.to_dict())

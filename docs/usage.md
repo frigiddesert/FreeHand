@@ -4,6 +4,7 @@
 
 ```bash
 freehand login            # Continue with ChatGPT: requests count toward your ChatGPT plan (Plus or Pro)
+freehand login claude     # use your Claude plan through Anthropic's browser sign-in
 freehand login anthropic  # or save an API key instead (also: login openai); it is asked for, never an argument
 freehand status           # which credentials are there
 cd your/project
@@ -14,7 +15,7 @@ freehand -p "..." --json  # headless with one JSON event per line on stdout
 freehand -c -p "and now the tests"   # headless: the next message of the last session here (--resume ID for another)
 git diff | freehand -p -  # headless: the task is read from standard input
 freehand check            # a few small live requests that confirm the sign-in works end to end
-freehand --provider anthropic        # Claude through the Anthropic API (ANTHROPIC_API_KEY)
+freehand --provider anthropic        # Claude through your Claude plan, or ANTHROPIC_API_KEY
 freehand --provider openai-chat --api-base https://openrouter.ai/api/v1 --model <id> --api-key-env OPENROUTER_API_KEY
 freehand models           # the models you can use (--provider for another provider's, --sync to refresh catalog)
 freehand skills           # the skills a session here is told about
@@ -39,18 +40,17 @@ list back at any time.
 | Provider | Flag | Credentials |
 |---|---|---|
 | OpenAI Responses (default) | none | `freehand login` (ChatGPT plan), `freehand login openai` or `OPENAI_API_KEY` |
-| Anthropic Messages | `--provider anthropic` | `freehand login anthropic` or `ANTHROPIC_API_KEY` |
+| Anthropic Messages | `--provider anthropic` | `freehand login claude`, `login anthropic`, or `ANTHROPIC_API_KEY` |
 | OpenAI-compatible Chat Completions | `--provider openai-chat --api-base <url> --model <id> --api-key-env <VAR>` | the variable you name, or `freehand login --key-env <VAR>` |
-
-Claude subscriptions cannot be used; Claude models need an API key.
 
 Choose a frontier model, such as GPT-6-astra, Claude Opus 5.5 or Gemini 4 Carbon. Freehand leaves the decisions to the
 model; with lower-tier models (GPT-6 Sol, Claude Sonnet 5.5, DeepSeek V4.1 Flash) the paper found each model's
 first-party harness scoring higher.
 
 `"provider": "anthropic"` in `~/.freehand/config.json` makes a provider the default, and so does
-`freehand login anthropic --default`. The first credential you add decides it by itself. A saved key is kept in
-`~/.freehand/auth.json`, which only your account can read; a key in the environment is passed on to commands.
+`freehand login claude --default` or `freehand login anthropic --default`. The first credential you add decides it by
+itself. A saved key is kept in `~/.freehand/auth.json`, which only your account can read; a key in the environment
+is passed on to commands.
 Every setting is in [config.md](config.md).
 
 ## In a session

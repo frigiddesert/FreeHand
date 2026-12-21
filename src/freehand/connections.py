@@ -36,7 +36,7 @@ def identity(config: dict) -> tuple:
     prov = providers.get(name)
     base = str(config.get("api_base") or prov.api_base).rstrip("/")
     mode = config.get("auth") or "auto"
-    if mode == "auto" and (name != providers.RESPONSES or base != prov.api_base.rstrip("/")):
+    if mode == "auto" and base != prov.api_base.rstrip("/"):
         mode = "api_key"
     return (name, base, providers.key_env(config, prov) or "", mode,
             config.get("gateway"))
@@ -99,14 +99,19 @@ def credential(config: dict) -> dict:
     if mode == "google":                                    # Vertex AI: the Google Cloud sign-in, never a saved key
         ready = auth.google_problem() is None
         return {"source": "sign-in" if ready else "", "variable": "", "ready": ready, "saved": False}
+    if mode == "claude":
+        ready = auth.Store().has_claude_login()
+        return {"source": "sign-in" if ready else "", "variable": "", "ready": ready, "saved": False}
     env = (config.get("gateway") or {}).get("api_key_env") or providers.key_env(config, prov) or ""
     source = ""
     if mode == "none":
         source = "none"
     else:
-        from freehand.runtime.agent import plan_signs
+        from freehand.runtime.agent import claude_signs, plan_signs
         if plan_signs(config):
             source = "sign-in" if auth.Store().has_login() else ""
+        elif claude_signs(config):
+            source = "sign-in" if auth.Store().has_claude_login() else ""
         elif os.environ.get(env):
             source = "environment"
         elif auth.Store().api_keys().get(env):
@@ -177,6 +182,9 @@ def validate(config: Any) -> dict:
         require(config["provider"] == providers.RESPONSES and not config.get("gateway")
                 and (config.get("api_base") or "https://api.openai.com/v1").rstrip("/")
                 == "https://api.openai.com/v1", "ChatGPT sign-in requires the official OpenAI Responses endpoint.")
+    if config.get("auth") == "claude":
+        require(config["provider"] == providers.ANTHROPIC and not config.get("gateway"),
+                "Claude sign-in requires the Anthropic Messages provider.")
     if config.get("api_base"):
         require("{" not in str(config["api_base"]), "Fill in the region, resource or project in the service's address.")
         config["api_base"] = endpoint(config["api_base"])

@@ -88,7 +88,8 @@ Python 3.12. With uv, use `uv tool install --python 3.12 git+https://github.com/
 ### Terminal
 
 ```bash
-freehand login            # Continue with ChatGPT (Plus or Pro); or an API key: freehand login openai | anthropic
+freehand login            # Continue with ChatGPT (Plus or Pro), or sign in with Claude
+freehand login claude     # use your Claude plan through Anthropic's browser sign-in
 cd your/project
 freehand                  # interactive session in this directory
 freehand -c               # continue the last session here
@@ -232,7 +233,7 @@ See [Benchmark runs](docs/benchmarks.md) for setup and configuration.
 | Provider | How to sign in |
 |---|---|
 | OpenAI (default) | `freehand login`, with a ChatGPT Plus or Pro plan, or `freehand login openai` with an API key |
-| Anthropic | `freehand login anthropic`, then `freehand --provider anthropic` |
+| Anthropic | `freehand login claude` or `login anthropic` (key), then `freehand --provider anthropic` |
 | GitHub Copilot (experimental) | [Install the optional SDK](docs/copilot.md), then `freehand login copilot` |
 | Amazon Bedrock | `freehand login bedrock` (Claude) or `freehand login bedrock-openai`, with a Bedrock API key and a region |
 | Azure OpenAI, Claude in Microsoft Foundry | `freehand login azure` or `freehand login azure-claude`, with an API key, the resource and the deployment |

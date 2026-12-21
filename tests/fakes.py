@@ -179,6 +179,45 @@ def fake_jwt(claims):
     return f"{enc({'alg': 'none'})}.{enc(claims)}.sig"
 
 
+class FakeClaudeAuth:
+    """Anthropic's OAuth token endpoint as far as Freehand uses it. Records every JSON request it receives."""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.headers: list[dict] = []
+        self.refresh_error = None             # e.g. "invalid_grant" to make refreshes fail terminally
+        self.issued = 0
+        srv = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                srv.requests.append(body)
+                srv.headers.append({k.lower(): v for k, v in self.headers.items()})
+                if body.get("grant_type") == "refresh_token" and srv.refresh_error:
+                    send_json(self, 400, {"error": srv.refresh_error})
+                    return
+                srv.issued += 1
+                send_json(self, 200, {
+                    "token_type": "Bearer", "access_token": f"claude-access-{srv.issued}",
+                    "refresh_token": f"claude-refresh-{srv.issued}", "expires_in": 28800,
+                    "scope": "user:profile user:inference",
+                    "account": {"uuid": "acct-1", "email_address": "claude@example.com"},
+                    "organization": {"uuid": "org-1", "name": "Example"}})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": SERVER_POLL_INTERVAL},
+                         daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
 class FakeAuth:
     """OpenAI's sign-in endpoints as far as Freehand uses them: token (code exchange and refresh), OIDC discovery,
     revocation, and the plan's model list. Records every form it receives."""

@@ -118,6 +118,8 @@ def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / "freehand-home"
     monkeypatch.setenv("FREEHAND_HOME", str(home))
     monkeypatch.delenv("FREEHAND_AUTH_BASE", raising=False)
+    monkeypatch.delenv("FREEHAND_CLAUDE_AUTHORIZE_URL", raising=False)
+    monkeypatch.delenv("FREEHAND_CLAUDE_TOKEN_URL", raising=False)
     for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)      # tests talk to fake servers only

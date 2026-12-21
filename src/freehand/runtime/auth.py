@@ -55,6 +55,16 @@ REFRESH_MARGIN_S = 300           # refresh this close to expiry so no request st
 TERMINAL_REFRESH_ERRORS = {"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
                            "refresh_token_invalidated", "refresh_token_reused"}
 
+# Claude subscription sign-in (the same public PKCE flow Claude Code uses). Tokens are Bearer tokens for the
+# Messages API, sent with Claude's OAuth beta and CLI system prefix; they draw on the person's Claude plan.
+CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+CLAUDE_AUTHORIZE_URL = "https://claude.com/cai/oauth/authorize"
+CLAUDE_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
+CLAUDE_REDIRECT_URI = "https://platform.claude.com/oauth/code/callback"
+CLAUDE_SCOPE = "user:profile user:inference"
+CLAUDE_BETA = "oauth-2025-04-20,claude-code-20250219"
+CLAUDE_CODE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
+
 
 class AuthError(Exception):
     """A sign-in or refresh problem; temporary unless it is a NeedLogin."""
@@ -166,6 +176,25 @@ def get_json(url: str, token: str | None = None, timeout: float = 60) -> Any:
         return json.loads(resp.read())
 
 
+def post_json(url: str, payload: dict[str, Any], timeout: float = 60,
+              headers: dict[str, str] | None = None) -> dict[str, Any]:
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT,
+        **(headers or {})})
+    with api_opener().open(req, timeout=timeout) as resp:
+        raw = resp.read()
+    data = json.loads(raw) if raw.strip() else {}
+    return data if isinstance(data, dict) else {}
+
+
+def claude_authorize_url() -> str:
+    return os.environ.get("FREEHAND_CLAUDE_AUTHORIZE_URL") or CLAUDE_AUTHORIZE_URL
+
+
+def claude_token_url() -> str:
+    return os.environ.get("FREEHAND_CLAUDE_TOKEN_URL") or CLAUDE_TOKEN_URL
+
+
 # ----------------------------------------------------------------------------------------------------------------- #
 class Store:
     """auth.json: {"active": <subject>, "accounts": {<subject>: record}}, plus a stable per-install host ID."""
@@ -252,6 +281,51 @@ class Store:
                 yield
             finally:
                 _osutil.unlock(f)
+
+    def claude(self) -> dict[str, Any] | None:
+        acct = self.load().get("claude")
+        return acct if isinstance(acct, dict) else None
+
+    def has_claude_login(self) -> bool:
+        acct = self.claude()
+        return bool(acct and acct.get("refresh_token"))
+
+    def claude_access_token(self, force_refresh: bool = False, timeout: float = 60) -> str:
+        """A valid Claude subscription access token, refreshed when near expiry or when forced."""
+        acct = self.claude()
+        if not acct or not acct.get("refresh_token"):
+            raise NeedLogin("not signed in to Claude; run `freehand login claude`")
+        if not force_refresh and float(acct.get("expires_at") or 0) - REFRESH_MARGIN_S > time.time():
+            return acct["access_token"]
+        seen = acct.get("access_token")
+        with self._locked():
+            data = self.load()
+            acct = data.get("claude") if isinstance(data.get("claude"), dict) else None
+            if not acct or not acct.get("refresh_token"):
+                raise NeedLogin("not signed in to Claude; run `freehand login claude`")
+            fresh = float(acct.get("expires_at") or 0) - REFRESH_MARGIN_S > time.time()
+            if fresh and (not force_refresh or acct.get("access_token") != seen):
+                return acct["access_token"]
+            try:
+                token = post_json(claude_token_url(), {
+                    "grant_type": "refresh_token", "refresh_token": acct["refresh_token"],
+                    "client_id": CLAUDE_CLIENT_ID}, timeout=timeout,
+                    headers={"anthropic-beta": "oauth-2025-04-20"})
+            except urllib.error.HTTPError as exc:
+                code = error_code(exc.read().decode("utf-8", "replace"))
+                if code in TERMINAL_REFRESH_ERRORS:
+                    _clear_tokens(acct)
+                    data["claude"] = acct
+                    self.save(data)
+                    raise NeedLogin(f"the Claude sign-in is no longer valid ({code}); run `freehand login claude`") \
+                        from None
+                raise AuthError(f"Claude token refresh failed (HTTP {exc.code}, {code or 'no error code'})") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as exc:
+                raise AuthError(f"Claude token refresh failed ({exc.__class__.__name__})") from None
+            _apply_claude_token(acct, token, keep_refresh=True)
+            data["claude"] = acct
+            self.save(data)
+            return acct["access_token"]
 
     def access_token(self, force_refresh: bool = False, timeout: float = 60) -> str:
         """A valid access token for the active account, refreshing it when it is near expiry (or when forced)."""
@@ -448,6 +522,106 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
     data["active"] = claims["sub"]
     store.save(data)
     return acct, first
+
+
+def _apply_claude_token(acct: dict[str, Any], token: dict[str, Any], *, keep_refresh: bool) -> None:
+    if not token.get("access_token"):
+        raise AuthError("Claude token response is missing access_token")
+    refresh = token.get("refresh_token") or (acct.get("refresh_token") if keep_refresh else None)
+    if not refresh:
+        raise AuthError("Claude token response is missing refresh_token")
+    expires_in = token.get("expires_in")
+    expires_at = time.time() + float(expires_in) if isinstance(expires_in, (int, float)) else float(
+        acct.get("expires_at") or 0)
+    acct.update(access_token=token["access_token"], refresh_token=refresh,
+                token_type=token.get("token_type") or "Bearer", expires_at=expires_at,
+                client_id=CLAUDE_CLIENT_ID,
+                scopes=str(token.get("scope") or "").split() or acct.get("scopes") or CLAUDE_SCOPE.split(),
+                saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    for field in ("account", "organization"):
+        if isinstance(token.get(field), dict):
+            acct[field] = token[field]
+    account = acct.get("account") if isinstance(acct.get("account"), dict) else {}
+    email = account.get("email_address") or account.get("email") or token.get("email")
+    if email:
+        acct["email"] = email
+
+
+def claude_email(acct: dict[str, Any] | None) -> str:
+    if not isinstance(acct, dict):
+        return ""
+    account = acct.get("account") if isinstance(acct.get("account"), dict) else {}
+    return str(account.get("email_address") or account.get("email") or acct.get("email") or "")
+
+
+def _parse_claude_code(raw: str) -> tuple[str, str | None]:
+    raw = raw.strip()
+    if raw.startswith(("http://", "https://")):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query)
+        return (q.get("code") or [""])[0].strip(), ((q.get("state") or [None])[0] or "").strip() or None
+    if "#" in raw:
+        code, state = raw.split("#", 1)
+        return code.strip(), state.strip() or None
+    return raw, None
+
+
+def login_claude(store: Store, *, open_browser: Callable[[str], Any] | None = None,
+                 notify: Callable[[str], Any] = print, read_code: Callable[[str], str] | None = None,
+                 timeout: float = 60) -> tuple[dict[str, Any], bool]:
+    """Sign in with a Claude subscription through Anthropic's PKCE OAuth flow. Returns (record, first_sign_in)."""
+    verifier = b64url(secrets.token_bytes(32))
+    challenge = b64url(hashlib.sha256(verifier.encode()).digest())
+    state = b64url(secrets.token_bytes(32))
+    params = {"code": "true", "client_id": CLAUDE_CLIENT_ID, "response_type": "code",
+              "redirect_uri": CLAUDE_REDIRECT_URI, "scope": CLAUDE_SCOPE, "code_challenge": challenge,
+              "code_challenge_method": "S256", "state": state}
+    url = f"{claude_authorize_url()}?{urllib.parse.urlencode(params)}"
+    notify("Continue with Claude in your browser. If it does not open, visit:\n" + url + "\n"
+           "After approving, copy the code shown and paste it here.")
+    if open_browser is None:
+        import webbrowser
+        open_browser = webbrowser.open
+    open_browser(url)
+    try:
+        raw = str((read_code or input)("Paste the Claude authorization code: ")).strip()
+    except (EOFError, KeyboardInterrupt):
+        raise AuthError("Claude sign-in was cancelled") from None
+    if not raw:
+        raise AuthError("no Claude authorization code was given")
+    code, returned_state = _parse_claude_code(raw)
+    if not code:
+        raise AuthError("no Claude authorization code was given")
+    if returned_state and returned_state != state:
+        raise AuthError("the pasted code does not match this sign-in; run `freehand login claude` again")
+    try:
+        token = post_json(claude_token_url(), {
+            "grant_type": "authorization_code", "code": code, "state": state, "client_id": CLAUDE_CLIENT_ID,
+            "redirect_uri": CLAUDE_REDIRECT_URI, "code_verifier": verifier}, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        code = error_code(exc.read().decode("utf-8", "replace"))
+        raise AuthError(f"Claude sign-in failed (HTTP {exc.code}, {code or 'no error code'}); "
+                        "run `freehand login claude` again") from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as exc:
+        raise AuthError(f"Claude sign-in failed ({exc.__class__.__name__})") from None
+    existing = store.claude() or {}
+    first = not bool(existing.get("refresh_token"))
+    acct = dict(existing)
+    _apply_claude_token(acct, token, keep_refresh=False)
+    with store._locked():
+        data = store.load()
+        data["claude"] = acct
+        store.save(data)
+    return acct, first
+
+
+def claude_logout(store: Store) -> bool:
+    """Forget the Claude sign-in. Returns whether there was one."""
+    with store._locked():
+        data = store.load()
+        had = bool(data.pop("claude", None))
+        if had:
+            store.save(data)
+    return had
 
 
 def logout(store: Store) -> bool:

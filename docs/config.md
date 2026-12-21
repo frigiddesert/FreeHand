@@ -31,7 +31,7 @@ replaced by defaults and never written over.
 | `service_tier` | a tier name or `null` | none | `openai-responses` only: explicit processing tier; unset omits it |
 | `api_base` | a URL | the provider's own | final API URL (no redirects); OpenAI URLs include `/v1` |
 | `api_key_env` | a variable name | the provider's own, at its own address | which key signs requests (see below) |
-| `auth` | `auto`, `chatgpt`, `api_key`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key |
+| `auth` | `auto`, `chatgpt`, `claude`, `api_key`, `none` | `auto` | `auto` uses a sign-in, else the key |
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
 | `mid_turn_steering` | `auto`, `true`, `false` | `auto` | send a message typed while the model works into its running response (Responses WebSocket mode); `auto`: the GPT-6 family at `api.openai.com`, in interactive sessions (see [usage](usage.md#steering-a-running-response)) |
 | `bash_timeout_s` | seconds | `120` | how long a command runs when the model does not say |
@@ -341,9 +341,10 @@ tool description, or status-line format is changed by this setting.
 ### Credentials
 
 A key is looked up by the name in `api_key_env`: first in the environment, then among the keys saved with
-`freehand login openai`, `freehand login anthropic` or `freehand login --key-env NAME`. A saved key sits in
-`auth.json`, which only your account can read; a key in the environment is passed on to every command the model
-runs (unless `shell_environment_policy` leaves it out). `freehand status` shows which credentials are there without showing them.
+`freehand login openai`, `freehand login anthropic` or `freehand login --key-env NAME`. `freehand login claude` signs
+in with a Claude plan instead. Credentials sit in `auth.json`, which only your account can read; a key in the
+environment is passed on to every command the model runs (unless `shell_environment_policy` leaves it out).
+`freehand status` shows which credentials are there without showing them.
 
 `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are sent only to OpenAI's and Anthropic's own addresses. With an `api_base`
 of your own (a gateway, a proxy, a local server, any `openai-chat` service) no key is sent unless `api_key_env`

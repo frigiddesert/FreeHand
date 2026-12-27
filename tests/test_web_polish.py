@@ -161,6 +161,28 @@ def test_a_passing_notice_stands_clear_of_the_composer_and_over_the_conversation
     page.eval("$('toasts').replaceChildren(); dialog.close()")
 
 
+def test_a_failed_turn_is_read_in_plain_text_beside_a_red_mark_and_retried_with_a_button(page):
+    page.eval("drawHistory([]); show({type:'user', n:0, text:'Check this'}); show({type:'turn_end', status:'error',"
+              " summary:'The model service refused the request. See https://status.example.com/now for more.'})")
+    page.wait_for("Boolean(log.querySelector('.receipt.err .again'))")
+    look = page.eval("""(() => {
+      const box = log.querySelector('.receipt.err'), css = (n) => getComputedStyle(n);
+      const said = box.querySelector('.said'), again = box.querySelector('.again'), mark = box.querySelector('.mark');
+      const red = css(mark).color;
+      return {order: [...box.children].map(n => n.className), svg: Boolean(mark.querySelector('svg.i')),
+              plain: css(said).color !== red, link: said.querySelector('a')?.href, tag: again.tagName,
+              edge: css(again).borderTopWidth, line: css(again).textDecorationLine,
+              beside: again.getBoundingClientRect().left >= said.getBoundingClientRect().right};
+    })()""")
+    assert look == {"order": ["mark", "said", "again"], "svg": True, "plain": True, "tag": "BUTTON", "edge": "1px",
+                    "link": "https://status.example.com/now", "line": "none", "beside": True}, look
+    # a turn the person stopped was never an error: it stays a quiet line without a mark
+    page.eval("drawHistory([]); show({type:'user', n:0, text:'Check this'}); show({type:'turn_end',"
+              " status:'interrupted', summary:'Stopped by you.'})")
+    assert page.eval("[...log.querySelectorAll('.receipt')].map(r => [r.className.trim(), r.children.length])") \
+        == [["receipt", 0]]
+
+
 def test_the_send_button_steps_back_while_there_is_nothing_to_send(page):
     assert page.eval("$('send').classList.contains('empty')")
     page.eval("$('input').focus()")
@@ -340,9 +362,10 @@ def test_the_model_picker_says_names_as_people_do_and_which_service_offers_each(
     page.wait_for("Boolean(document.querySelector('.pop.models .model-list button'))")
     rows = page.eval("[...document.querySelectorAll('.pop.models .model-list button')].map(b => "
                      "[b.querySelector('.name').textContent, b.querySelector('.source')?.textContent || '', b.title])")
-    assert ["GPT-6.1 Sol", "OpenAI API › acme", "acme-gpt-6.1-sol"] in rows
-    assert ["GPT-6.1 Sol", "OpenAI API › relay", "relay-gpt-6.1-sol"] in rows
-    assert ["Claude Opus 5.5", "OpenAI API", "claude-opus-5-5"] in rows
+    # one connection: its name on every row would tell nothing apart, the service behind the gateway does
+    assert ["GPT-6.1 Sol", "acme", "acme-gpt-6.1-sol"] in rows
+    assert ["GPT-6.1 Sol", "relay", "relay-gpt-6.1-sol"] in rows
+    assert ["Claude Opus 5.5", "", "claude-opus-5-5"] in rows
     # the tick sits by the current model's name, in green, so every service's word stays in one column
     assert page.eval("document.querySelector('.pop.models button.current .name').nextElementSibling"
                      ".classList.contains('i')")
@@ -351,7 +374,7 @@ def test_the_model_picker_says_names_as_people_do_and_which_service_offers_each(
                   "document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; })()")
     rights = page.eval("[...document.querySelectorAll('.pop.models .source')]"
                        ".map(s => s.getBoundingClientRect().right)")
-    assert len(rights) == 3 and max(rights) - min(rights) < 1
+    assert len(rights) == 2 and max(rights) - min(rights) < 1
     # a search finds a model by the name it shows as well as by its own
     page.call("Input.insertText", {"text": "opus 5.5"})
     page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 1")
@@ -395,6 +418,59 @@ def test_while_the_model_works_its_line_stays_at_the_foot_and_what_it_says_comes
     page.eval("view.state = {busy: false}; show({type: 'turn_end', status: 'done'})")
     assert page.eval(order) == ["you", "line", "say:All"]
     assert page.eval("log.querySelector('.turn > summary').textContent").startswith("Worked")
+
+
+def test_work_folds_on_its_own_side_of_a_message_sent_meanwhile_however_the_session_is_opened(page):
+    at = 1732500000
+
+    def tool(second, command):
+        return {"type": "tool", "at": at + second, "name": "bash", "args": {"command": command}, "ok": True,
+                "output": "fine", "status": "0.1s"}
+
+    def sent(second, words, **more):
+        return {"type": "user", "at": at + second, "text": words, **more}
+
+    def say(second, words):
+        return {"type": "assistant", "at": at + second, "text": words}
+    working = [sent(0, "Look around", n=0), say(1, "First the files."), tool(2, "ls"), tool(3, "cat a"),
+               sent(10, "Only the tests", queued=True), tool(11, "ls tests"),
+               sent(20, "And be brief", queued=True), say(21, "Now the tests."), tool(22, "pytest -q")]
+    ending = [say(30, "All good."), {"type": "turn_end", "at": at + 31, "status": "done"}]
+    # the row of the conversation, with the commands inside each line; a command outside a line shows as "loose"
+    order = ("[...log.children].map(n => n.matches('.turn') ? 'line:' + n.querySelectorAll('[data-kind=tool]').length"
+             " : n.matches('.you') ? 'you' : n.matches('.say') ? 'say' : n.matches('.work') ? 'loose' : n.className)")
+
+    def show(events):
+        for event in events:
+            for kind in (("tool_start", "tool_end") if event["type"] == "tool" else (event["type"],)):
+                page.eval(f"show({json.dumps({**event, 'type': kind})})")
+    live = ["you", "line:2", "you", "line:1", "you", "say", "line:1"]
+    over = ["you", "line:2", "you", "line:1", "you", "line:1", "say"]
+    # watched from the start
+    page.eval("drawHistory([]); view.state = {busy: true}")
+    show(working[:5])
+    assert page.eval(order) == ["you", "line:2", "you", "line:0"]
+    # opened, the line has what was said and the commands in the order they came
+    inside = "[...log.querySelector('.turn > .body').children].map(n => n.matches('.say') ? 'say' : 'work')"
+    assert page.eval(inside) == ["say", "work"]
+    show(working[5:])
+    assert page.eval(order) == live
+    assert page.eval("[...log.querySelectorAll('.turn')].map(n => n.matches('.live'))") == [False, False, True]
+    show(ending)
+    assert page.eval(order) == over
+    assert not page.eval("Boolean(log.querySelector('.turn.live, .turn.part'))")
+    # opened while the model works, after both messages
+    page.eval(f"view.state = {{busy: true}}; drawHistory({json.dumps(working)}, true)")
+    assert page.eval(order) == live
+    show(ending)
+    assert page.eval(order) == over
+    # opened once it is over
+    page.eval(f"view.state = {{busy: false}}; drawHistory({json.dumps(working + ending)})")
+    assert page.eval(order) == over
+    # a reply that was complete before the message came in is an answer: it stays in sight
+    page.eval("drawHistory([]); view.state = {busy: true}")
+    show([*working[:4], say(5, "Two files."), working[4]])
+    assert page.eval(order) == ["you", "line:2", "say", "you", "line:0"]
 
 
 def test_the_button_that_deletes_can_be_read_on_either_theme(page):
@@ -749,6 +825,28 @@ def test_a_menu_opened_while_the_new_session_page_is_drawn_again_stays_open(page
     assert page.eval("document.activeElement.id") == "input"
 
 
+def test_small_things_of_dialogs_and_settings_read_as_the_rest_does(page):
+    # a dialog's title is a sentence, as every other one is
+    page.eval("void confirmRewind(view.session, 0)")
+    page.wait_for("Boolean(document.querySelector('#rewind-title'))")
+    assert page.eval("document.querySelector('#rewind-title').textContent") == "Confirm undo"
+    page.eval("dialog.close()")
+    ui.click(page, "#settings")
+    page.wait_for("dialog.open")
+    try:
+        # a page's first section is not named after the page
+        page.eval("document.querySelector('#dialog nav button[data-tab=\"appearance\"]').click()")
+        page.wait_for("[...document.querySelectorAll('#dialog .card')].some(r => r.textContent.startsWith('Theme'))")
+        heads = page.eval("[...document.querySelectorAll('#dialog :is(h1, h2, h3)')].map(h => h.textContent)")
+        assert heads.count("Appearance") == 1 and "Theme and spacing" in heads, heads
+        # with nothing spent, the card says so in words alone: no dashed box inside it up against the total
+        page.eval("document.querySelector('#dialog nav button[data-tab=\"usage\"]').click()")
+        page.wait_for("Boolean(document.querySelector('#dialog .usage-empty'))")
+        assert page.eval("getComputedStyle(document.querySelector('#dialog .usage-empty')).borderTopStyle") == "none"
+    finally:
+        page.eval("dialog.close()")
+
+
 def test_the_find_bar_has_one_close_and_its_buttons_are_drawn_like_the_rest(page):
     page.eval(f"drawHistory({json.dumps(turn(['ls'], changed=False))})")
     page.wait_for("Boolean(document.querySelector('#log .turn > summary'))")
@@ -764,3 +862,34 @@ def test_the_find_bar_has_one_close_and_its_buttons_are_drawn_like_the_rest(page
     assert page.eval("$('findtext').value") == "convert"
     ui.click(page, "#findclose")
     assert page.eval("$('findbar').hidden")
+
+
+def test_a_list_that_goes_on_past_its_edge_fades_there_instead_of_ending_on_half_a_row(page):
+    def edges(node):
+        return page.eval(f"(() => {{ const n = {node}; return [n.classList.contains('more-up'),"
+                         " n.classList.contains('more-down'), n.scrollHeight > n.clientHeight]; })()")
+
+    def fade(node, edge):
+        return page.eval(f"(() => {{ const s = getComputedStyle({node}, '::{edge}');"
+                         " return [s.position, s.pointerEvents, s.backgroundImage.startsWith('linear-gradient')]; })()")
+
+    page.set_viewport(1200, 640)
+    page.eval("void help()")
+    lst = "document.querySelector('#dialog .list')"
+    page.wait_for(f"Boolean({lst}) && {lst}.classList.contains('more-down')")
+    try:
+        assert edges(lst) == [False, True, True] and fade(lst, "after") == ["sticky", "none", True]
+        page.eval(f"{lst}.scrollTop = {lst}.scrollHeight")
+        page.wait_for(f"!{lst}.classList.contains('more-down')")
+        assert edges(lst) == [True, False, True] and fade(lst, "before") == ["sticky", "none", True]
+    finally:
+        page.eval("dialog.close()")
+    page.eval("input.focus()")
+    page.call("Input.insertText", {"text": "/"})
+    page.wait_for("!$('popup').hidden && $('popup').classList.contains('more-down')")
+    assert edges("$('popup')") == [False, True, True]
+    page.call("Input.insertText", {"text": "rew"})          # a list that fits has no more to promise
+    page.wait_for("!$('popup').hidden && $('popup').children.length < 3")
+    page.wait_for("!$('popup').classList.contains('more-down')")
+    assert edges("$('popup')") == [False, False, False]
+    page.eval("setInput('')")
